@@ -65,6 +65,8 @@ struct Options {
     bool fee_rate_set = false;
     std::uint64_t fee_rate = 0;
     bool dry_run = false;
+    bool start_set = false;
+    std::uint32_t start_height = 0;
 };
 
 void add_global_flags(OptionSpec& spec);

@@ -4,6 +4,7 @@
 #include "chain/script.hpp"
 #include "chain/sync.hpp"
 #include "core/json_io.hpp"
+#include "net/jsonrpc.hpp"
 #include "util/config.hpp"
 #include "util/error.hpp"
 
@@ -23,7 +24,7 @@ const char kHelp[] = R"help(btk inflow — local address → lifetime-received i
 Usage:
   btk inflow
   btk inflow --sync [--host H] [--port P] [--rpc-auth USER:PASS]
-                    [--force]
+                    [--force] [--start HEIGHT]
 
 Query a local lifetime-received index, or synchronize it from
 Bitcoin Core JSON-RPC. The index always lives at ~/.btk/inflow.
@@ -56,23 +57,33 @@ weeks, mo, month, months, y, yr, year, or years. A bad duration
 is "invalid --since".
 
 --sync walks Core JSON-RPC (getblockcount, getblockhash, getblock
-hex). Missing or empty DB: walk 0…tip. Valid DB: walk
-Mheight+1…tip (already at tip → complete, exit 0). Junk or a reorg:
+hex). Missing or empty DB: walk 0…tip, or HEIGHT…tip with --start
+(that block is included; earlier receives are absent). Valid DB:
+walk Mheight+1…tip (already at tip → complete, exit 0). --start
+on a valid DB is an error unless --force. Junk or a reorg:
 rebuild with --sync --force. --force wipes the directory and walks
-from genesis. Ctrl-C / SIGTERM abort within ~200 ms; the next
---sync continues from the last saved height. Progress is on stderr.
+from genesis, or from HEIGHT with --start. A height past the tip
+is "start height past tip" and does not create or wipe the index.
+Ctrl-C / SIGTERM abort within ~200 ms; the next --sync continues
+from the last saved height. Progress is on stderr.
 
 No cookie file. Use --rpc-auth user:pass or config rpc.auth.
 --host / --port default to config rpc.host / rpc.port or
-127.0.0.1 / 8332. A first mainnet sync needs a node that can serve
-every historical block and can take days; later runs are
-incremental.
+127.0.0.1 / 8332. A first mainnet sync from genesis needs a node
+that can serve every historical block and can take days. --start
+only needs blocks from that height through the tip. Later runs
+are incremental.
 
 Options:
   -h, --help             Show this help and exit
       --sync             Create the index or catch it up from RPC
       --force            With --sync, wipe ~/.btk/inflow and walk
-                         from genesis
+                         from genesis, or from --start
+      --start HEIGHT     With --sync, begin a new index at this
+                         block height (0 is genesis; that block is
+                         included). An existing index still resumes
+                         after its last height. Pass --force to
+                         wipe and rebuild from HEIGHT.
       --host HOST        RPC host. Default: config rpc.host or
                          127.0.0.1. A host:port form sets the port.
       --port PORT        RPC port. Default: config rpc.port or 8332
@@ -92,6 +103,7 @@ Options:
 
 Examples:
   btk inflow --sync
+  btk inflow --sync --start 800000
   printf '%s' 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa | btk inflow
   btk privkey --new | btk address | btk inflow
   btk privkey --new | btk address | btk inflow --skip-zero
@@ -242,6 +254,7 @@ public:
     void register_options(OptionSpec& spec) const override {
         spec.add(0, "sync", false);
         spec.add(0, "force", false);
+        spec.add(0, "start", true);
         spec.add(0, "host", true);
         spec.add(0, "port", true);
         spec.add(0, "rpc-auth", true);
@@ -269,6 +282,9 @@ public:
         if (opts.force && !opts.sync) {
             fail("--force requires --sync");
         }
+        if (opts.start_set && !opts.sync) {
+            fail("--start requires --sync");
+        }
         if (opts.source && opts.sync) {
             fail("cannot combine --sync and --source");
         }
@@ -295,6 +311,8 @@ public:
 
         const LoadedConfig cfg = load_config(opts);
         if (opts.sync) {
+            start_set_ = opts.start_set;
+            start_height_ = opts.start_set ? opts.start_height : 0;
             host_ = opts.host.empty() ? cfg.rpc_host : opts.host;
             port_ = opts.port_set ? opts.port : cfg.rpc_port;
             auth_ = opts.rpc_auth.empty() ? cfg.rpc_auth : opts.rpc_auth;
@@ -356,17 +374,31 @@ public:
     }
 
 private:
+    void reject_start_past_tip() const {
+        if (start_height_ == 0) {
+            return;
+        }
+        JsonRpc rpc(host_, port_, auth_, "inflow");
+        if (start_height_ > rpc_getblockcount(rpc)) {
+            fail("start height past tip");
+        }
+    }
+
     void do_sync(const std::string& dir, bool force) {
         const IndexState st = inspect_index(dir);
         if (force) {
+            reject_start_past_tip();
             destroy_index(dir, "inflow");
             ensure_btk_home("inflow");
             auto db = InflowDb::open(dir, true);
-            walk_rpc_blocks("inflow", host_, port_, auth_, false, 0, nullptr,
+            walk_rpc_blocks("inflow", host_, port_, auth_, false, start_height_, nullptr,
                             [&](const BlockEffects& fx) { db->apply(fx); });
             return;
         }
         if (st == IndexState::Valid) {
+            if (start_set_) {
+                fail("cannot set --start on an existing index (rebuild with --sync --force)");
+            }
             auto db = InflowDb::open(dir, false);
             const std::uint32_t h = db->height();
             const Hash256 tip = db->tip();
@@ -379,15 +411,18 @@ private:
         if (st == IndexState::Junk) {
             fail("inflow database exists; rebuild with --sync --force");
         }
+        reject_start_past_tip();
         ensure_btk_home("inflow");
         auto db = InflowDb::open(dir, true);
-        walk_rpc_blocks("inflow", host_, port_, auth_, false, 0, nullptr,
+        walk_rpc_blocks("inflow", host_, port_, auth_, false, start_height_, nullptr,
                         [&](const BlockEffects& fx) { db->apply(fx); });
     }
 
     std::string host_;
     std::uint16_t port_ = 8332;
     std::string auth_;
+    bool start_set_ = false;
+    std::uint32_t start_height_ = 0;
     std::unique_ptr<InflowDb> db_;
     std::optional<std::uint64_t> since_cutoff_;
 };

@@ -1,4 +1,4 @@
-# Agent notes — Bitcoin Toolkit 4.2.1
+# Agent notes — Bitcoin Toolkit 4.3.0
 
 This file is the source of truth for **development**. [README.md](README.md)
 is the source of truth for **new users**. Read this first when changing the
@@ -6,7 +6,7 @@ program. Do not restore Bitcoin Toolkit 3.1.2 sources, tests, man pages,
 cJSON, or QR; tag `legacy/3.1.2` is history only.
 
 There is no `help` or `version` command. Use `--help` / `--version`. Version
-is `4.2.1` (`src/version.hpp`). Every landing commit increments it (see
+is `4.3.0` (`src/version.hpp`). Every landing commit increments it (see
 [Version](#version)). All development is on `4.x` (see [Git](#git)).
 
 ## Keep README.md, AGENTS.md, and the version current
@@ -251,7 +251,7 @@ live bitcoind in `make test`.
 - No argv command → overview help on **stderr**, exit 1.
 - `btk --help` → overview on stdout, exit 0.
 - `btk --version` → typed `version` object (`version`, `secp256k1`, `leveldb`).
-  `--out plain` prints `4.2.1`.
+  `--out plain` prints `4.3.0`.
 - Unknown command: `btk: unknown command 'foo'` plus `See 'btk --help'…`.
 - Global flags may appear before or after the command (`btk --config PATH privkey --new`), except `--help`/`--version` which also work with no command.
 - Do not create `~/.btk` on unknown command or failed option parse.
@@ -414,7 +414,7 @@ bare string → parse as a Bitcoin address.
 ### `version`
 
 ```json
-{"type":"version","version":"4.2.1","secp256k1":true,"leveldb":true}
+{"type":"version","version":"4.3.0","secp256k1":true,"leveldb":true}
 ```
 
 `leveldb` is whether this binary was linked with LevelDB.
@@ -483,7 +483,7 @@ files) run destructors on exception unwind.
 
 Global options: `-h/--help`, `-V/--version`, `--config PATH`, `-n/--network`,
 `-o/--out`, `--in`, `-s/--stream`, `-c/--count`, `--from`. Per-command flags
-stay per-command (`--type`, `--match`, `--host`, `--sync`, `--since`, `--encoding`, …).
+stay per-command (`--type`, `--match`, `--host`, `--sync`, `--since`, `--start`, `--encoding`, …).
 
 ## `btk privkey`
 
@@ -586,7 +586,7 @@ btk node --host HOST [--port 8333]
 - `--host` is required (`missing host`). Leftover positional is `provide input on stdin`.
 - `--host` may include `:port` (one colon). Combined with `--port` → `port specified twice`. More than one colon → `invalid host`. Bad suffix → `invalid port`.
 - IPv4 mainnet only (`getaddrinfo` `AF_INET`). Default port 8333. 15 s timeout on connect and read.
-- Send `version` (protocol 70015, services 0, nonce 0, UA `/Bitcoin-Toolkit:4.2.1/`, height 0, relay 0, `addr_*` = IPv4-mapped `127.0.0.1:8333`). Read the peer’s `version`. Print the typed object. Close. Do **not** send `verack`.
+- Send `version` (protocol 70015, services 0, nonce 0, UA `/Bitcoin-Toolkit:4.3.0/`, height 0, relay 0, `addr_*` = IPv4-mapped `127.0.0.1:8333`). Read the peer’s `version`. Print the typed object. Close. Do **not** send `verack`.
 - `--stream` → `node does not stream`. `--count` → `unknown option '--count'`. `--from` is unknown.
 - `--out plain` prints `ip:port`. `--verbose` adds `raw` with `addr_recv`, `addr_trans`, `nonce` (decimal string), `services_bits`.
 - Service bits, ascending: 0 `NODE_NETWORK`, 1 `NODE_GETUTXO`, 2 `NODE_BLOOM`, 3 `NODE_WITNESS`, 4 `NODE_XTHIN`, 6 `NODE_COMPACT_FILTERS`, 10 `NODE_NETWORK_LIMITED`. Unknown set bits as `BIT_<n>`. Do not omit unknown bits.
@@ -610,22 +610,22 @@ Multi-byte integers little-endian **except** `addr_*` ports (network byte order)
 | 54 | 16 | addr_trans.ip | same as recv |
 | 70 | 2 | addr_trans.port | BE `20 8d` |
 | 72 | 8 | nonce uint64 LE | `0` |
-| 80 | 1+ | user_agent | CompactSize `17` + `/Bitcoin-Toolkit:4.2.1/` |
+| 80 | 1+ | user_agent | CompactSize `17` + `/Bitcoin-Toolkit:4.3.0/` |
 | 104 | 4 | start_height int32 LE | `0` |
 | 108 | 1 | relay | `0` |
 
 P2P framing: magic `f9 be b4 d9`; 12-byte command; uint32 LE length; checksum = first 4 of HASH256(payload). UA is Bitcoin CompactSize, not Core VARINT.
 
-Frozen unit-test vector (timestamp `1700000000`, nonce `0` — tests **must not** call `time(NULL)`). Full message including 24-byte header (checksum `1c71f016`):
+Frozen unit-test vector (timestamp `1700000000`, nonce `0` — tests **must not** call `time(NULL)`). Full message including 24-byte header (checksum `f382cf86`):
 
 ```
-f9beb4d976657273696f6e00000000006d0000001c71f0167f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e322e312f0000000000
+f9beb4d976657273696f6e00000000006d000000f382cf867f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e332e302f0000000000
 ```
 
 Payload only:
 
 ```
-7f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e322e312f0000000000
+7f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e332e302f0000000000
 ```
 
 ## `btk balance`
@@ -732,6 +732,7 @@ re-prefixes to the calling command.
 ```text
 btk inflow [--source] [--from address] [--skip-zero] [--since DURATION]
 btk inflow --sync [--host H] [--port P] [--rpc-auth USER:PASS]
+                  [--force] [--start HEIGHT]
 ```
 
 Same query / `--sync` / `--force` / RPC / interrupt / progress contract as
@@ -757,7 +758,12 @@ Same query / `--sync` / `--force` / RPC / interrupt / progress contract as
   A bad duration is `invalid --since`. Other commands do not accept `--since`.
 - Missing database → `inflow database not found (run btk inflow --sync)`.
 - `--stream` + `--sync` → `inflow does not stream`.
-- Junk → `inflow database exists; rebuild with --sync --force`.
+- Junk → `inflow database exists; rebuild with --sync --force`. `--start` does not wipe by itself.
+- `--start HEIGHT` is sync-only (`--start requires --sync`). Other commands do not accept it (`unknown option '--start'`). Height is a decimal `uint32`; `0` is genesis and that block is included. Empty, a sign, other junk, or a value that does not fit is `invalid --start`. A missing argument is `missing option argument`.
+- Missing or empty DB walks `0…tip`, or `HEIGHT…tip` when `--start` is set. Receives before `HEIGHT` are absent. A height above the RPC tip is `start height past tip`, checked before the directory is created and again inside `walk_rpc_blocks`.
+- A valid index still walks `Mheight+1…tip`. `--start` on a valid index without `--force` is `cannot set --start on an existing index (rebuild with --sync --force)`.
+- `--force` wipes and walks from genesis, or from `HEIGHT` with `--start`. The past-tip check runs before the wipe, so a bad `--force --start` leaves the existing index in place. `--force` alone still walks `0…tip`.
+- A first sync with `--start` only needs blocks from that height through the tip. A genesis walk still needs every historical block.
 - Help is pinned in `test/cli/test_inflow.py` (`INFLOW_HELP`). Overview `--help` and README.md omit this command.
 
 `--since` duration is an integer ≥ 1, an optional single space, then one
@@ -792,8 +798,10 @@ Same recognized scripts as balance. No outpoint table.
 | `Mtip` | 32-byte tip hash (internal) |
 
 `--sync` uses the same state machine as balance (`inspect_index` /
-`destroy_index` / `walk_rpc_blocks`). `ensure_btk_home` and `destroy_index`
-take the command name for error prefixes.
+`destroy_index` / `walk_rpc_blocks`), plus `--start` on a fresh or `--force`
+walk. Non-incremental `walk_rpc_blocks` begins at `start_height` (balance
+still passes `0`). `ensure_btk_home` and `destroy_index` take the command
+name for error prefixes.
 
 No dump-all mode. Query is stdin-only, like balance.
 

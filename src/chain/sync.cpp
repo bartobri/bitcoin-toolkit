@@ -168,9 +168,11 @@ void walk_rpc_blocks(const char* command, const std::string& host, std::uint16_t
             print_complete(tip);
             return;
         }
+    } else if (start_height > tip) {
+        fail(command, "start height past tip");
     }
 
-    const std::uint32_t first = incremental ? start_height + 1 : 0;
+    const std::uint32_t first = incremental ? start_height + 1 : start_height;
 
     BoundedQueue<RawBlock> raw_q(8);
     BoundedQueue<BlockEffects> fx_q(100);

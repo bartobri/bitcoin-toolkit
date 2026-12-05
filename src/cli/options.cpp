@@ -4,8 +4,10 @@
 
 #include <getopt.h>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -229,6 +231,19 @@ void parse_argv(int argc, char** argv, const OptionSpec& spec, Options& opts) {
                 throw BtkError(opts.command, "invalid --since");
             }
             opts.since = optarg;
+        } else if (name == "start") {
+            if (optarg == nullptr || optarg[0] < '0' || optarg[0] > '9') {
+                throw BtkError(opts.command, "invalid --start");
+            }
+            char* end = nullptr;
+            errno = 0;
+            const unsigned long v = std::strtoul(optarg, &end, 10);
+            if (end == optarg || *end != '\0' || errno == ERANGE ||
+                v > static_cast<unsigned long>(std::numeric_limits<std::uint32_t>::max())) {
+                throw BtkError(opts.command, "invalid --start");
+            }
+            opts.start_height = static_cast<std::uint32_t>(v);
+            opts.start_set = true;
         } else if (name == "host") {
             opts.host = optarg ? optarg : "";
         } else if (name == "port") {

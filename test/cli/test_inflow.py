@@ -22,7 +22,7 @@ INFLOW_HELP = '''btk inflow — local address → lifetime-received index
 Usage:
   btk inflow
   btk inflow --sync [--host H] [--port P] [--rpc-auth USER:PASS]
-                    [--force]
+                    [--force] [--start HEIGHT]
 
 Query a local lifetime-received index, or synchronize it from
 Bitcoin Core JSON-RPC. The index always lives at ~/.btk/inflow.
@@ -55,23 +55,33 @@ weeks, mo, month, months, y, yr, year, or years. A bad duration
 is "invalid --since".
 
 --sync walks Core JSON-RPC (getblockcount, getblockhash, getblock
-hex). Missing or empty DB: walk 0…tip. Valid DB: walk
-Mheight+1…tip (already at tip → complete, exit 0). Junk or a reorg:
+hex). Missing or empty DB: walk 0…tip, or HEIGHT…tip with --start
+(that block is included; earlier receives are absent). Valid DB:
+walk Mheight+1…tip (already at tip → complete, exit 0). --start
+on a valid DB is an error unless --force. Junk or a reorg:
 rebuild with --sync --force. --force wipes the directory and walks
-from genesis. Ctrl-C / SIGTERM abort within ~200 ms; the next
---sync continues from the last saved height. Progress is on stderr.
+from genesis, or from HEIGHT with --start. A height past the tip
+is "start height past tip" and does not create or wipe the index.
+Ctrl-C / SIGTERM abort within ~200 ms; the next --sync continues
+from the last saved height. Progress is on stderr.
 
 No cookie file. Use --rpc-auth user:pass or config rpc.auth.
 --host / --port default to config rpc.host / rpc.port or
-127.0.0.1 / 8332. A first mainnet sync needs a node that can serve
-every historical block and can take days; later runs are
-incremental.
+127.0.0.1 / 8332. A first mainnet sync from genesis needs a node
+that can serve every historical block and can take days. --start
+only needs blocks from that height through the tip. Later runs
+are incremental.
 
 Options:
   -h, --help             Show this help and exit
       --sync             Create the index or catch it up from RPC
       --force            With --sync, wipe ~/.btk/inflow and walk
-                         from genesis
+                         from genesis, or from --start
+      --start HEIGHT     With --sync, begin a new index at this
+                         block height (0 is genesis; that block is
+                         included). An existing index still resumes
+                         after its last height. Pass --force to
+                         wipe and rebuild from HEIGHT.
       --host HOST        RPC host. Default: config rpc.host or
                          127.0.0.1. A host:port form sets the port.
       --port PORT        RPC port. Default: config rpc.port or 8332
@@ -91,6 +101,7 @@ Options:
 
 Examples:
   btk inflow --sync
+  btk inflow --sync --start 800000
   printf '%s' 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa | btk inflow
   btk privkey --new | btk address | btk inflow
   btk privkey --new | btk address | btk inflow --skip-zero
@@ -115,6 +126,7 @@ T1 = 1700001000
 LAST0 = "2023-11-14 22:13:20 UTC"
 LAST1 = "2023-11-14 22:30:00 UTC"
 LAST2 = "2023-11-14 22:30:50 UTC"
+LAST3 = "2023-11-14 22:31:40 UTC"
 
 
 def compact_size(n):
@@ -703,6 +715,141 @@ def main():
         assert proc.returncode == 1, (proc.returncode, errb.decode())
         assert "interrupted" in errb.decode(), errb.decode()
         assert "btk inflow:" in errb.decode(), errb.decode()
+
+    def row(home, addr):
+        got = run(["inflow"], input_bytes=addr + "\n", home=home)
+        assert got.returncode == 0, got.stderr.decode()
+        return ndjson(got.stdout)[0]
+
+    with tempfile.TemporaryDirectory() as home:
+        blk0 = make_block([A10], nonce=1, block_time=T0)
+        blk1 = make_block([spend_to_p2pkh()], nonce=2, block_time=T1)
+        blk2 = make_block([pay_p2wpkh()], nonce=3, block_time=T1 + 50)
+        blk3 = make_block([pay_p2wpkh(value=25000, prev_byte=4)], nonce=4, block_time=T1 + 100)
+
+        port, stop, thread, errors = start_rpc([blk0, blk1, blk2])
+        r = run(
+            ["inflow", "--sync", "--start", "2", "--host", "127.0.0.1", "--port", str(port)],
+            home=home,
+            timeout=15,
+        )
+        stop.set()
+        thread.join(timeout=5)
+        assert r.returncode == 0, (r.stderr.decode(), errors)
+        assert "complete: height 2" in r.stderr.decode()
+        started = row(home, P2WPKH_G)
+        assert started["sats"] == 50000
+        assert started["count"] == 1
+        assert started["last"] == LAST2
+        missed = row(home, P2PKH_G)
+        assert missed["sats"] == 0
+        assert missed["count"] == 0
+        assert missed["last"] == ""
+
+        port, stop, thread, errors = start_rpc([blk0, blk1, blk2, blk3])
+        r = run(
+            ["inflow", "--sync", "--host", "127.0.0.1", "--port", str(port)],
+            home=home,
+            timeout=15,
+        )
+        assert r.returncode == 0, (r.stderr.decode(), errors)
+        assert "complete: height 3" in r.stderr.decode()
+        caught = row(home, P2WPKH_G)
+        assert caught["sats"] == 75000
+        assert caught["count"] == 2
+        assert caught["last"] == LAST3
+        still = row(home, P2PKH_G)
+        assert still["sats"] == 0
+        assert still["count"] == 0
+
+        r = run(
+            ["inflow", "--sync", "--start", "1", "--host", "127.0.0.1", "--port", str(port)],
+            home=home,
+            timeout=15,
+        )
+        assert r.returncode == 1
+        assert "cannot set --start on an existing index (rebuild with --sync --force)" in r.stderr.decode()
+        assert row(home, P2WPKH_G)["sats"] == 75000
+        assert row(home, P2PKH_G)["sats"] == 0
+
+        r = run(
+            [
+                "inflow",
+                "--sync",
+                "--force",
+                "--start",
+                "3",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            home=home,
+            timeout=15,
+        )
+        assert r.returncode == 0, r.stderr.decode()
+        assert "complete: height 3" in r.stderr.decode()
+        rebuilt = row(home, P2WPKH_G)
+        assert rebuilt["sats"] == 25000
+        assert rebuilt["count"] == 1
+        assert rebuilt["last"] == LAST3
+        assert row(home, P2PKH_G)["sats"] == 0
+
+        r = run(
+            [
+                "inflow",
+                "--sync",
+                "--force",
+                "--start",
+                "99",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            home=home,
+            timeout=15,
+        )
+        assert r.returncode == 1, r.stderr.decode()
+        assert "start height past tip" in r.stderr.decode()
+        assert row(home, P2WPKH_G)["sats"] == 25000
+        assert row(home, P2PKH_G)["sats"] == 0
+        stop.set()
+        thread.join(timeout=5)
+
+        r = run(["inflow", "--start", "1"], home=home)
+        assert r.returncode == 1
+        assert "--start requires --sync" in r.stderr.decode()
+
+        for bad in ("-1", "foo", "1.5", "4294967296", "+2"):
+            r = run(["inflow", "--sync", "--start", bad], home=home)
+            assert r.returncode == 1, bad
+            assert "invalid --start" in r.stderr.decode(), (bad, r.stderr.decode())
+
+        r = run(["inflow", "--sync", "--start"], home=home)
+        assert r.returncode == 1
+        assert "missing option argument" in r.stderr.decode()
+
+        r = run(["balance", "--start", "1"], home=home)
+        assert r.returncode == 1
+        assert "unknown option '--start'" in r.stderr.decode()
+
+    with tempfile.TemporaryDirectory() as home:
+        blk0 = make_block([A10], nonce=1, block_time=T0)
+        port, stop, thread, errors = start_rpc([blk0])
+        r = run(
+            ["inflow", "--sync", "--start", "0", "--host", "127.0.0.1", "--port", str(port)],
+            home=home,
+            timeout=15,
+        )
+        stop.set()
+        thread.join(timeout=5)
+        assert r.returncode == 0, (r.stderr.decode(), errors)
+        assert "complete: height 0" in r.stderr.decode()
+        genesis = row(home, P2WPKH_G)
+        assert genesis["sats"] == 100000
+        assert genesis["count"] == 1
+        assert genesis["last"] == LAST0
 
     return 0
 
