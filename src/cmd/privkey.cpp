@@ -7,6 +7,7 @@
 #include "util/error.hpp"
 
 #include <cctype>
+#include <cstdint>
 #include <iostream>
 #include <optional>
 #include <vector>
@@ -18,9 +19,10 @@ const char kHelp[] = R"help(btk privkey — create or convert private keys
 Usage:
   btk privkey --new [--count N] [--stream]
               [--encoding wif|hex|dec] [--network mainnet|testnet]
-              [--compressed | --uncompressed] [--source]
+              [--compressed | --uncompressed] [--hash-count SPEC]
+              [--source]
   btk privkey [--encoding wif|hex|dec] [--network mainnet|testnet]
-              [--compressed | --uncompressed]
+              [--compressed | --uncompressed] [--hash-count SPEC]
               [--from wif|hex|dec|text|file] [--source]
 
 Create a private key from the CSPRNG, convert encodings, or derive a
@@ -46,6 +48,15 @@ line is {from, data} with the guessed or forced type and the input
 string. A typed privkey object is copied as received. Without
 --source the field is omitted. --no-source is unknown.
 
+--hash-count counts from the derived 32-byte key. Count 1 is
+that secret and adds no further hash. Count N>=2 applies
+SHA-256 to those raw bytes, then to each digest, N-1 times.
+A range LO-HI is inclusive and emits one object per count,
+low to high. Both compression flags still emit compressed,
+then uncompressed, inside each count. With --source, a count
+above 1 adds hash_count to that object. Count 1 does not.
+A result of 0 or >= n is "private key out of range".
+
 Options:
   -h, --help             Show this help and exit
       --new              CSPRNG key in [1, n-1]. Does not read stdin.
@@ -60,6 +71,10 @@ Options:
                          (default)
       --uncompressed     Clear the flag. Both flags emit two objects
                          (compressed first).
+      --hash-count SPEC  N, or inclusive LO-HI. SHA-256 the
+                         raw 32-byte key N-1 times. Default
+                         1 adds no extra hash. A range emits
+                         one object per count, low to high.
       --from TYPE        Force stdin type: wif, hex, dec, text, or
                          file. Default: determined from the input.
       --source           Include how the key was made as a source object
@@ -79,6 +94,7 @@ Examples:
   printf 1 | btk privkey --encoding dec --out plain
   printf 1 | btk privkey --from text --out plain
   cat photo.jpg | btk privkey --from file --out plain
+  printf 1 | btk privkey --from text --hash-count 1-3 --out plain
 )help";
 
 std::string output_encoding(const Options& opts) {
@@ -189,6 +205,48 @@ std::vector<JsonObject> emit_key(const Options& opts, Privkey key,
     return out;
 }
 
+Secret hash_raw_secret(const Secret& secret) {
+    return sha256(secret.data(), secret.size());
+}
+
+// Count 1 keeps the origin object unchanged. A higher count records itself
+// on a copy so each output in a range has its own hash_count.
+std::optional<JsonObject> source_for_count(const std::optional<JsonObject>& source,
+                                           std::uint64_t count) {
+    if (!source || count <= 1) {
+        return source;
+    }
+    JsonObject copy = *source;
+    set_uint64(copy, "hash_count", count);
+    return copy;
+}
+
+// Count 1 is the derived secret. Each later count is one SHA-256 of the
+// previous 32 raw bytes, so count n is n-1 extra hashes. A range emits
+// one key per count, low to high. Compression is applied inside each count.
+std::vector<JsonObject> emit_stretched(const Options& opts, Privkey key,
+                                       const std::optional<JsonObject>& source) {
+    Secret secret = key.secret;
+    for (std::uint64_t n = 1; n < opts.hash_count_lo; ++n) {
+        secret = hash_raw_secret(secret);
+    }
+    std::vector<JsonObject> out;
+    for (std::uint64_t n = opts.hash_count_lo;;) {
+        Privkey stretched = key;
+        stretched.secret = secret;
+        require_valid_secret(stretched.secret);
+        const std::vector<JsonObject> part =
+            emit_key(opts, stretched, source_for_count(source, n));
+        out.insert(out.end(), part.begin(), part.end());
+        if (n == opts.hash_count_hi) {
+            break;
+        }
+        secret = hash_raw_secret(secret);
+        ++n;
+    }
+    return out;
+}
+
 std::vector<std::uint8_t> read_all_stdin() {
     std::vector<std::uint8_t> buf;
     char tmp[4096];
@@ -295,6 +353,7 @@ public:
         spec.add(0, "encoding", true);
         spec.add(0, "compressed", false);
         spec.add(0, "uncompressed", false);
+        spec.add(0, "hash-count", true);
         spec.add(0, "from", true);
         spec.add(0, "source", false);
     }
@@ -333,14 +392,14 @@ public:
         if (opts.flag_new) {
             const std::optional<JsonObject> source =
                 opts.source ? std::optional<JsonObject>(origin_new()) : std::nullopt;
-            return emit_key(opts, generate_privkey(opts.network, true), source);
+            return emit_stretched(opts, generate_privkey(opts.network, true), source);
         }
         if (opts.from == "file") {
             const std::vector<std::uint8_t> bytes = read_all_stdin();
             const Network net = opts.network_set ? opts.network : Network::Main;
             const std::optional<JsonObject> source =
                 opts.source ? std::optional<JsonObject>(origin_file()) : std::nullopt;
-            return emit_key(opts, privkey_from_digest(sha256(bytes), net, true), source);
+            return emit_stretched(opts, privkey_from_digest(sha256(bytes), net, true), source);
         }
         if (!item) {
             throw BtkError("privkey", "expected a privkey");
@@ -349,11 +408,11 @@ public:
             const std::string text = bare_text(*item);
             const std::optional<JsonObject> source =
                 opts.source ? std::optional<JsonObject>(origin_from_bare(text, opts)) : std::nullopt;
-            return emit_key(opts, key_from_bare_string(text, opts), source);
+            return emit_stretched(opts, key_from_bare_string(text, opts), source);
         }
         const std::optional<JsonObject> source =
             opts.source ? std::optional<JsonObject>(*item) : std::nullopt;
-        return emit_key(opts, parse_object(*item), source);
+        return emit_stretched(opts, parse_object(*item), source);
     }
 };
 

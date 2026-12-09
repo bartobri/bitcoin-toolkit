@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Phase 1 btk privkey CLI tests."""
 
+import hashlib
 import json
 import pathlib
 import select
@@ -42,9 +43,10 @@ PRIVKEY_HELP = """btk privkey — create or convert private keys
 Usage:
   btk privkey --new [--count N] [--stream]
               [--encoding wif|hex|dec] [--network mainnet|testnet]
-              [--compressed | --uncompressed] [--source]
+              [--compressed | --uncompressed] [--hash-count SPEC]
+              [--source]
   btk privkey [--encoding wif|hex|dec] [--network mainnet|testnet]
-              [--compressed | --uncompressed]
+              [--compressed | --uncompressed] [--hash-count SPEC]
               [--from wif|hex|dec|text|file] [--source]
 
 Create a private key from the CSPRNG, convert encodings, or derive a
@@ -70,6 +72,15 @@ line is {from, data} with the guessed or forced type and the input
 string. A typed privkey object is copied as received. Without
 --source the field is omitted. --no-source is unknown.
 
+--hash-count counts from the derived 32-byte key. Count 1 is
+that secret and adds no further hash. Count N>=2 applies
+SHA-256 to those raw bytes, then to each digest, N-1 times.
+A range LO-HI is inclusive and emits one object per count,
+low to high. Both compression flags still emit compressed,
+then uncompressed, inside each count. With --source, a count
+above 1 adds hash_count to that object. Count 1 does not.
+A result of 0 or >= n is "private key out of range".
+
 Options:
   -h, --help             Show this help and exit
       --new              CSPRNG key in [1, n-1]. Does not read stdin.
@@ -84,6 +95,10 @@ Options:
                          (default)
       --uncompressed     Clear the flag. Both flags emit two objects
                          (compressed first).
+      --hash-count SPEC  N, or inclusive LO-HI. SHA-256 the
+                         raw 32-byte key N-1 times. Default
+                         1 adds no extra hash. A range emits
+                         one object per count, low to high.
       --from TYPE        Force stdin type: wif, hex, dec, text, or
                          file. Default: determined from the input.
       --source           Include how the key was made as a source object
@@ -103,6 +118,7 @@ Examples:
   printf 1 | btk privkey --encoding dec --out plain
   printf 1 | btk privkey --from text --out plain
   cat photo.jpg | btk privkey --from file --out plain
+  printf 1 | btk privkey --from text --hash-count 1-3 --out plain
 """
 
 
@@ -361,6 +377,156 @@ def main():
 
     assert plain(["privkey", "--source", "--out", "plain"], SECRET1) == WIF_G_COMP_MAIN
     expect_err(["privkey", "--no-source"], "unknown option '--no-source'")
+
+    def stretch(raw, extra):
+        secret = raw
+        for _ in range(extra):
+            secret = hashlib.sha256(secret).digest()
+        return secret
+
+    secret1 = bytes.fromhex(SECRET1)
+    # Count n is n-1 SHA-256 rounds of the raw 32-byte secret.
+    count2 = stretch(secret1, 1).hex()
+    count3 = stretch(secret1, 2).hex()
+    count5 = stretch(secret1, 4).hex()
+    text_digest = hashlib.sha256(b"test01").digest()
+    text_twice = hashlib.sha256(text_digest).digest().hex()
+
+    assert plain(["privkey", "--hash-count", "1", "--out", "plain"], WIF_G_COMP_MAIN) == WIF_G_COMP_MAIN
+    assert plain(["privkey", "--hash-count", "01", "--out", "plain"], SECRET1) == WIF_G_COMP_MAIN
+    assert plain(["privkey", "--hash-count", "1-1", "--out", "plain"], SECRET1) == WIF_G_COMP_MAIN
+    assert (
+        plain(["privkey", "--hash-count", "1", "--from", "text", "--out", "plain"], "test01")
+        == TEST01_WIF
+    )
+    assert (
+        plain(["privkey", "--hash-count", "1", "--from", "file", "--out", "plain"], b"test01")
+        == TEST01_WIF
+    )
+
+    hex_args = ["privkey", "--hash-count", "2", "--encoding", "hex", "--out", "plain"]
+    assert plain(hex_args, WIF_G_COMP_MAIN) == count2
+    assert plain(hex_args, SECRET1) == count2
+    assert plain(hex_args, "1") == count2
+    assert (
+        plain(["privkey", "--from", "dec", "--hash-count", "2", "--encoding", "hex", "--out", "plain"], "1")
+        == count2
+    )
+    assert (
+        plain(["privkey", "--hash-count", "5", "--encoding", "hex", "--out", "plain"], SECRET1) == count5
+    )
+    assert (
+        plain(
+            ["privkey", "--from", "text", "--hash-count", "2", "--encoding", "hex", "--out", "plain"],
+            "test01",
+        )
+        == text_twice
+    )
+    assert text_twice != hashlib.sha256(text_digest.hex().encode()).hexdigest()
+    assert (
+        plain(
+            ["privkey", "--from", "file", "--hash-count", "2", "--encoding", "hex", "--out", "plain"],
+            b"test01",
+        )
+        == text_twice
+    )
+
+    r = expect_ok(
+        ["privkey", "--hash-count", "1-3", "--encoding", "hex", "--source"],
+        input_bytes=SECRET1,
+    )
+    ranged = ndjson(r.stdout)
+    assert [o["data"] for o in ranged] == [SECRET1, count2, count3]
+    assert ranged[0]["source"] == {"from": "hex", "data": SECRET1}
+    assert "hash_count" not in ranged[0]["source"]
+    assert ranged[1]["source"] == {"from": "hex", "data": SECRET1, "hash_count": 2}
+    assert ranged[2]["source"] == {"from": "hex", "data": SECRET1, "hash_count": 3}
+
+    bare = first_obj(["privkey", "--hash-count", "2", "--encoding", "hex"], SECRET1)
+    assert bare["data"] == count2
+    assert "source" not in bare
+
+    r = expect_ok(
+        ["privkey", "--hash-count", "1-2", "--compressed", "--uncompressed", "--encoding", "hex"],
+        input_bytes=SECRET1,
+    )
+    pair = ndjson(r.stdout)
+    assert len(pair) == 4
+    assert pair[0]["data"] == pair[1]["data"] == SECRET1
+    assert pair[0]["compressed"] is True and pair[1]["compressed"] is False
+    assert pair[2]["data"] == pair[3]["data"] == count2
+    assert pair[2]["compressed"] is True and pair[3]["compressed"] is False
+
+    typed = {
+        "type": "privkey",
+        "encoding": "hex",
+        "network": "testnet",
+        "compressed": False,
+        "data": SECRET1,
+    }
+    o = first_obj(["privkey", "--hash-count", "3", "--encoding", "hex"], json.dumps(typed) + "\n")
+    assert o["data"] == count3
+    assert o["network"] == "testnet"
+    assert o["compressed"] is False
+    assert "source" not in o
+    sourced = dict(typed)
+    sourced["hash_count"] = 3
+    o = first_obj(
+        ["privkey", "--hash-count", "3", "--encoding", "hex", "--source"],
+        json.dumps(typed) + "\n",
+    )
+    assert o["source"] == sourced
+    o = first_obj(
+        ["privkey", "--hash-count", "1", "--source"],
+        json.dumps(typed) + "\n",
+    )
+    assert o["source"] == typed
+
+    r = expect_ok(
+        ["privkey", "--hash-count", "1-2", "--compressed", "--uncompressed", "--source"],
+        input_bytes=SECRET1,
+    )
+    stretched = ndjson(r.stdout)
+    assert stretched[0]["source"] == stretched[1]["source"] == {"from": "hex", "data": SECRET1}
+    assert stretched[2]["source"] == stretched[3]["source"] == {
+        "from": "hex",
+        "data": SECRET1,
+        "hash_count": 2,
+    }
+
+    o = first_obj(["privkey", "--new", "--hash-count", "1", "--source"])
+    assert o["source"] == {"from": "new"}
+    o = first_obj(["privkey", "--new", "--hash-count", "2", "--source"])
+    assert o["source"] == {"from": "new", "hash_count": 2}
+
+    r = expect_ok(
+        ["privkey", "--new", "--count", "2", "--hash-count", "1-2", "--encoding", "hex"]
+    )
+    generated = ndjson(r.stdout)
+    assert len(generated) == 4
+    g0 = bytes.fromhex(generated[0]["data"])
+    g2 = bytes.fromhex(generated[2]["data"])
+    assert generated[1]["data"] == hashlib.sha256(g0).hexdigest()
+    assert generated[3]["data"] == hashlib.sha256(g2).hexdigest()
+    assert g0 != g2
+
+    expect_err(["privkey", "--hash-count", "0"], "invalid --hash-count", SECRET1)
+    expect_err(["privkey", "--hash-count", "00"], "invalid --hash-count", SECRET1)
+    expect_err(["privkey", "--hash-count", "5-2"], "invalid --hash-count", SECRET1)
+    expect_err(["privkey", "--hash-count", "abc"], "invalid --hash-count", SECRET1)
+    expect_err(["privkey", "--hash-count", "+1"], "invalid --hash-count", SECRET1)
+    expect_err(["privkey", "--hash-count", "1-"], "invalid --hash-count", SECRET1)
+    expect_err(["privkey", "--hash-count"], "missing option argument")
+    expect_err(
+        ["privkey", "--hash-count", "2"],
+        "invalid WIF checksum",
+        "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWo",
+    )
+    r = run(["pubkey", "--hash-count", "1"], input_bytes=WIF_G_COMP_MAIN)
+    assert r.returncode == 1, r.returncode
+    err = r.stderr.decode()
+    assert "unknown option '--hash-count'" in err, err
+    assert err.startswith("btk pubkey:"), err
 
     r = expect_ok(["privkey", "--help"])
     assert r.stdout.decode() == PRIVKEY_HELP

@@ -168,7 +168,7 @@ never touches the network.
 
 ```sh
 btk --version --out plain
-# 4.3.0
+# 4.4.0
 ```
 
 ## License

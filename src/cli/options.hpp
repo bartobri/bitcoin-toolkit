@@ -67,6 +67,9 @@ struct Options {
     bool dry_run = false;
     bool start_set = false;
     std::uint32_t start_height = 0;
+    // privkey --hash-count. Omitted flag is 1..1 (the derived secret).
+    std::uint64_t hash_count_lo = 1;
+    std::uint64_t hash_count_hi = 1;
 };
 
 void add_global_flags(OptionSpec& spec);

@@ -1,4 +1,4 @@
-# Agent notes — Bitcoin Toolkit 4.3.0
+# Agent notes — Bitcoin Toolkit 4.4.0
 
 This file is the source of truth for **development**. [README.md](README.md)
 is the source of truth for **new users**. Read this first when changing the
@@ -6,7 +6,7 @@ program. Do not restore Bitcoin Toolkit 3.1.2 sources, tests, man pages,
 cJSON, or QR; tag `legacy/3.1.2` is history only.
 
 There is no `help` or `version` command. Use `--help` / `--version`. Version
-is `4.3.0` (`src/version.hpp`). Every landing commit increments it (see
+is `4.4.0` (`src/version.hpp`). Every landing commit increments it (see
 [Version](#version)). All development is on `4.x` (see [Git](#git)).
 
 ## Keep README.md, AGENTS.md, and the version current
@@ -251,7 +251,7 @@ live bitcoind in `make test`.
 - No argv command → overview help on **stderr**, exit 1.
 - `btk --help` → overview on stdout, exit 0.
 - `btk --version` → typed `version` object (`version`, `secp256k1`, `leveldb`).
-  `--out plain` prints `4.3.0`.
+  `--out plain` prints `4.4.0`.
 - Unknown command: `btk: unknown command 'foo'` plus `See 'btk --help'…`.
 - Global flags may appear before or after the command (`btk --config PATH privkey --new`), except `--help`/`--version` which also work with no command.
 - Do not create `~/.btk` on unknown command or failed option parse.
@@ -317,7 +317,7 @@ Every default-mode record is one JSON **object** with `type`:
 Unknown `type` on stdin: error, except where a command lists accepted types.
 Extra fields are ignored on input and must not be invented on output.
 
-JSON integers (`sats`, `count`, `port`, `height`, `protocol`, `timestamp`, `rpc.port`, `fee`, `inputs`)
+JSON integers (`sats`, `count`, `port`, `height`, `protocol`, `timestamp`, `rpc.port`, `fee`, `inputs`, `hash_count`)
 are written via `set_uint64` as JSON numbers (picojson `double`). Values we
 emit fit in 2^53. `node` `nonce` is a **decimal string** (uint64 does not fit
 in a JSON number). Decimal privkey `data` is a JSON **string**, never a JSON
@@ -356,6 +356,10 @@ digit string with no leading zeros.
 | Bare line / `--from wif\|hex\|dec\|text` | `{"from":"<kind>","data":"<the line>"}` |
 | `--from file` or binary stdin | `{"from":"file"}` — no path, no bytes |
 | Typed `privkey` object | copied as received (including a nested `source`) |
+
+When `--source` is set and the emitted hash count is greater than 1, that
+object also has `hash_count` (a JSON number). Count 1 omits `hash_count`.
+Without `--source` the whole field is omitted, including on a stretched key.
 
 ### `pubkey`
 
@@ -414,7 +418,7 @@ bare string → parse as a Bitcoin address.
 ### `version`
 
 ```json
-{"type":"version","version":"4.3.0","secp256k1":true,"leveldb":true}
+{"type":"version","version":"4.4.0","secp256k1":true,"leveldb":true}
 ```
 
 `leveldb` is whether this binary was linked with LevelDB.
@@ -483,16 +487,17 @@ files) run destructors on exception unwind.
 
 Global options: `-h/--help`, `-V/--version`, `--config PATH`, `-n/--network`,
 `-o/--out`, `--in`, `-s/--stream`, `-c/--count`, `--from`. Per-command flags
-stay per-command (`--type`, `--match`, `--host`, `--sync`, `--since`, `--start`, `--encoding`, …).
+stay per-command (`--type`, `--match`, `--host`, `--sync`, `--since`, `--start`, `--encoding`, `--hash-count`, …).
 
 ## `btk privkey`
 
 ```text
 btk privkey --new [--count N] [--stream]
             [--encoding wif|hex|dec] [--network mainnet|testnet]
-            [--compressed | --uncompressed] [--source]
+            [--compressed | --uncompressed] [--hash-count SPEC]
+            [--source]
 btk privkey [--encoding wif|hex|dec] [--network mainnet|testnet]
-            [--compressed | --uncompressed]
+            [--compressed | --uncompressed] [--hash-count SPEC]
             [--from wif|hex|dec|text|file] [--source]
 ```
 
@@ -511,6 +516,10 @@ btk privkey [--encoding wif|hex|dec] [--network mainnet|testnet]
 - WIF payload: `version || 32-byte scalar || [0x01 if compressed]`. Version mainnet `0x80`, testnet `0xEF`. Checksum: first 4 of HASH256(payload). Do not pattern-match the first Base58 character as the decoder.
 - Hex output lowercase; hex input case-insensitive.
 - `--no-source` is unknown.
+- `--hash-count N` or `--hash-count LO-HI` (inclusive, `LO <= HI`, both integers `>= 1`). Omitted and `N=1` are the derived 32-byte secret with no extra hash. Text, file, and binary stdin already SHA-256 the input to produce that secret. WIF, hex, decimal, typed objects, and `--new` use the decoded or generated scalar as count 1.
+- Count `n >= 2` is SHA-256 of the previous 32 raw bytes, repeated `n-1` times. The hash does not change network or compression. `--network` and the compression flags still apply when the key is emitted.
+- A range emits one object per count, ascending. Both compression flags emit compressed then uncompressed inside each count. `--new --count N` stretches each generated key across the range. `--source` is the original input, copied onto every object. When that count is greater than 1, the copy includes `hash_count`. Count 1 does not. Without `--source` there is no `source` object.
+- A hashed scalar of `0` or `>= n` is `private key out of range`, and that input emits nothing. A bad WIF checksum still fails first (`invalid WIF checksum`). `0`, a descending range, a sign, spaces, or other junk is `invalid --hash-count`. A missing argument is `missing option argument`. Other commands do not accept the flag (`unknown option '--hash-count'`).
 
 Help is pinned in `test/cli/test_privkey.py` (`PRIVKEY_HELP`).
 
@@ -586,7 +595,7 @@ btk node --host HOST [--port 8333]
 - `--host` is required (`missing host`). Leftover positional is `provide input on stdin`.
 - `--host` may include `:port` (one colon). Combined with `--port` → `port specified twice`. More than one colon → `invalid host`. Bad suffix → `invalid port`.
 - IPv4 mainnet only (`getaddrinfo` `AF_INET`). Default port 8333. 15 s timeout on connect and read.
-- Send `version` (protocol 70015, services 0, nonce 0, UA `/Bitcoin-Toolkit:4.3.0/`, height 0, relay 0, `addr_*` = IPv4-mapped `127.0.0.1:8333`). Read the peer’s `version`. Print the typed object. Close. Do **not** send `verack`.
+- Send `version` (protocol 70015, services 0, nonce 0, UA `/Bitcoin-Toolkit:4.4.0/`, height 0, relay 0, `addr_*` = IPv4-mapped `127.0.0.1:8333`). Read the peer’s `version`. Print the typed object. Close. Do **not** send `verack`.
 - `--stream` → `node does not stream`. `--count` → `unknown option '--count'`. `--from` is unknown.
 - `--out plain` prints `ip:port`. `--verbose` adds `raw` with `addr_recv`, `addr_trans`, `nonce` (decimal string), `services_bits`.
 - Service bits, ascending: 0 `NODE_NETWORK`, 1 `NODE_GETUTXO`, 2 `NODE_BLOOM`, 3 `NODE_WITNESS`, 4 `NODE_XTHIN`, 6 `NODE_COMPACT_FILTERS`, 10 `NODE_NETWORK_LIMITED`. Unknown set bits as `BIT_<n>`. Do not omit unknown bits.
@@ -610,22 +619,22 @@ Multi-byte integers little-endian **except** `addr_*` ports (network byte order)
 | 54 | 16 | addr_trans.ip | same as recv |
 | 70 | 2 | addr_trans.port | BE `20 8d` |
 | 72 | 8 | nonce uint64 LE | `0` |
-| 80 | 1+ | user_agent | CompactSize `17` + `/Bitcoin-Toolkit:4.3.0/` |
+| 80 | 1+ | user_agent | CompactSize `17` + `/Bitcoin-Toolkit:4.4.0/` |
 | 104 | 4 | start_height int32 LE | `0` |
 | 108 | 1 | relay | `0` |
 
 P2P framing: magic `f9 be b4 d9`; 12-byte command; uint32 LE length; checksum = first 4 of HASH256(payload). UA is Bitcoin CompactSize, not Core VARINT.
 
-Frozen unit-test vector (timestamp `1700000000`, nonce `0` — tests **must not** call `time(NULL)`). Full message including 24-byte header (checksum `f382cf86`):
+Frozen unit-test vector (timestamp `1700000000`, nonce `0` — tests **must not** call `time(NULL)`). Full message including 24-byte header (checksum `8f275ffd`):
 
 ```
-f9beb4d976657273696f6e00000000006d000000f382cf867f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e332e302f0000000000
+f9beb4d976657273696f6e00000000006d0000008f275ffd7f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e342e302f0000000000
 ```
 
 Payload only:
 
 ```
-7f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e332e302f0000000000
+7f110100000000000000000000f1536500000000000000000000000000000000000000000000ffff7f000001208d000000000000000000000000000000000000ffff7f000001208d0000000000000000172f426974636f696e2d546f6f6c6b69743a342e342e302f0000000000
 ```
 
 ## `btk balance`

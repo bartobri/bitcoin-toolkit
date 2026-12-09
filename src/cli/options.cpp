@@ -32,6 +32,24 @@ void add_global_flags(OptionSpec& spec) {
 
 namespace {
 
+// One end of --hash-count: a decimal integer >= 1 that fits in uint64.
+// The first character must be a digit, so "+1" and "-1" are rejected.
+bool parse_hash_count_bound(const char* s, const char** end_out, std::uint64_t* out) {
+    if (s == nullptr || s[0] < '0' || s[0] > '9') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(s, &end, 10);
+    if (end == s || errno == ERANGE || v < 1 ||
+        v > static_cast<unsigned long long>(std::numeric_limits<std::uint64_t>::max())) {
+        return false;
+    }
+    *out = static_cast<std::uint64_t>(v);
+    *end_out = end;
+    return true;
+}
+
 bool is_global_arg_flag(const std::string& arg) {
     static const char* kNames[] = {"--config", "--network", "-n", "--out", "-o", "--in", "--count",
                                    "-c", nullptr};
@@ -282,6 +300,22 @@ void parse_argv(int argc, char** argv, const OptionSpec& spec, Options& opts) {
             opts.fee_rate_set = true;
         } else if (name == "dry-run") {
             opts.dry_run = true;
+        } else if (name == "hash-count") {
+            const char* rest = nullptr;
+            std::uint64_t lo = 0;
+            if (!parse_hash_count_bound(optarg, &rest, &lo)) {
+                throw BtkError(opts.command, "invalid --hash-count");
+            }
+            std::uint64_t hi = lo;
+            if (*rest == '-') {
+                if (!parse_hash_count_bound(rest + 1, &rest, &hi) || *rest != '\0' || lo > hi) {
+                    throw BtkError(opts.command, "invalid --hash-count");
+                }
+            } else if (*rest != '\0') {
+                throw BtkError(opts.command, "invalid --hash-count");
+            }
+            opts.hash_count_lo = lo;
+            opts.hash_count_hi = hi;
         } else {
             throw BtkError(opts.command, std::string("unknown option '--") + name + "'");
         }

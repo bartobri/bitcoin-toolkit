@@ -1,6 +1,6 @@
 #pragma once
 
 #define BTK_VERSION_MAJOR 4
-#define BTK_VERSION_MINOR 3
+#define BTK_VERSION_MINOR 4
 #define BTK_VERSION_PATCH 0
-#define BTK_VERSION_STRING "4.3.0"
+#define BTK_VERSION_STRING "4.4.0"
